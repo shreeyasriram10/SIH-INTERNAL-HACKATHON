@@ -1,153 +1,92 @@
 # LOHA DRISHTI
 
-Maritime cargo chartering and decision intelligence for **Steel Authority of India Limited (SAIL)** — Smart India Hackathon, Ministry of Steel.
+Maritime cargo chartering and decision support for steel raw-material imports: given a bulk parcel, pick the vessel class, discharge port, cost and risk.
 
-Given a bulk parcel (coking coal, thermal coal, iron ore) the platform answers one question: **which vessel class, through which discharge port, at what cost and what risk.**
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?style=flat-square&logo=scikitlearn&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![Tests](https://img.shields.io/badge/pytest-284%20passing-0A9EDC?style=flat-square&logo=pytest&logoColor=white)
 
-##  start
+**Live demo:** https://loha-drishti-blue.vercel.app/ (sign in with a demo account below; serverless, so data resets on cold start)
 
-```bash
-pip install -r requirements.txt
-```
+## Overview
 
-```bash
-python backend/ml/train.py
-```
+LOHA DRISHTI was built for Smart India Hackathon problem statement **PS 26006** (Ministry of Steel / Steel Authority of India Limited): decision support for chartering vessels to bring coking coal, thermal coal and iron ore from overseas origins to India's east coast.
 
-```bash
-python -m uvicorn main:app --reload --app-dir backend --port 8000
-```
+A procurement officer enters a parcel (cargo type, tonnage, origin, destination plant, timing). The platform returns a ranked set of vessel-class and discharge-port options with a full landed-cost breakdown, a risk index, feasibility checks against each ship's draft, length and beam, and a freight forecast from a trained regression model. It is aimed at chartering and procurement teams who today make these calls from spreadsheets and broker quotes.
 
-On Windows you can instead run `run.bat`, which does the same thing and prints the URLs.
+### The problem
 
-| Page | URL |
-|---|---|
-| Sign-in gateway | http://localhost:8000/ |
-| Executive dashboard | http://localhost:8000/app |
-| ML model & training | http://localhost:8000/ml-training |
-| System verification | http://localhost:8000/verification |
-| OpenAPI / Swagger | http://localhost:8000/docs |
+The cheapest freight quote is often not the cheapest delivered tonne. Berth draft, monsoon congestion, demurrage, lightering and rail distance to the plant can all overturn a choice made on freight rate alone. The platform puts those factors into one ranking and shows its working.
 
-**Demo accounts** (seeded on first boot, real bcrypt hashes — there is no bypass):
+> All market, port and vessel figures are **synthetic planning values calibrated against public dry-bulk benchmarks**, not SAIL data. Every response that carries a prediction says so in a `data_source` field.
 
-| Email | Password | Role |
+## Features
+
+| Area | Dashboard section | API |
 |---|---|---|
-| admin@sail.gov.in | 12345 | Admin |
-| analyst@sail.gov.in | 12345 | Analyst |
-| officer@sail.gov.in | 12345 | Procurement Officer |
+| Vessel x berth recommendation, cost stack, risk index | Command Centre | `POST /api/decision/optimize` |
+| Freight forecast with P10-P90 bands and market timing | Freight Intelligence | `POST /api/ml/rate-horizon` |
+| Charter planner: multi-voyage schedule, spot vs 3/6-month contract, final recommendation | Charter Planner | `POST /api/planning/charter-plan` |
+| Draft / LOA / beam / handling checks at load port and each berth | Charter Planner | `POST /api/planning/constraints` |
+| Disruption scenarios; idle-vessel wait-or-reposition | What-If Simulator | `POST /api/decision/simulate`, `POST /api/decision/idle-reposition` |
+| Congestion forecast, demand/supply balance, seasonal calendar | Market & Congestion | `GET /api/market/*` |
+| Explainability: Shapley attributions and permutation importance | ML Model & Training | `POST /api/ml/explain`, `GET /api/ml/importance` |
+| Rule-based copilot that answers from live data (no external LLM call) | Copilot drawer | `POST /api/copilot/ask` |
+| Alert centre, admin-editable emergency contacts, shared SOS alerts | Header | `/api/ops/*` |
+| Strategic waterways map with sample vessel positions (static, synthetic) | Map | `GET /api/waterways` |
+| Offline mode (service worker caches reference data and the last plan) | Everywhere | `/sw.js` |
+| Requirement-by-requirement check against the problem statement | PS Alignment Check | `GET /api/system/alignment` |
 
----
+The dashboard is a view over the API. Port and vessel figures come from `/api/ports` and `/api/vessels`, and every recommendation comes from `/api/decision/optimize`. A header badge reads **LIVE MODEL** when numbers came from the service and **OFFLINE ESTIMATE** when the API was unreachable and the page used its local approximation.
 
 ## Architecture
 
-```
-api/index.py            Vercel entrypoint (imports backend/main.py)
-backend/
-  main.py               FastAPI app: routers, static pages, startup lifespan
-  auth.py               bcrypt hashing, JWT issue/verify, auth dependencies
-  database.py           SQLAlchemy engine, session, forward-only column migration
-  models.py             14 ORM tables
-  schemas.py            Pydantic v2 request/response models
-  seed_data.py          Idempotent reference-data + demo-account seeding
-  routers/              auth, ports, vessels, cargo, ml, decision, planning, market,
-                        ops, system, waterways, copilot
-  services/
-    model_registry.py   Single cached owner of the freight model
-    decision_engine.py  Vessel x port optimisation, feasibility checks and risk scoring
-    network.py          Cargo stowage, rail distances, load ports, vessel dimensions,
-                        monthly congestion factors
-    planning.py         Multi-voyage optimiser, spot vs contract, short-term cost,
-                        market timing, final charter recommendation
-    market.py           Congestion forecast, demand/supply balance, seasonal calendar
-    explain.py          Shapley attributions and permutation importance (XAI)
-    alerts.py           Alert feed for the header notification centre
-    alignment.py        Live problem-statement alignment check
-    idle.py             Idle-vessel wait-or-reposition
-    rate_horizon.py     Rolling, day-1-anchored forecast window
-  ml/train.py           Offline trainer -> model.pkl + model_metadata.json
-  static/               The four served HTML pages, ld-*.js/css, sw.js (offline mode)
-  tests/test_api.py     276 tests
+```mermaid
+flowchart LR
+    UI["Browser: login, dashboard, ML console, verification"] -->|cookie session| API[FastAPI app]
+    API --> Auth["auth.py: bcrypt + JWT, role checks"]
+    API --> Routers[routers/*]
+    Routers --> Engine[decision_engine.py]
+    Routers --> Planner[planning.py]
+    Routers --> Market[market.py]
+    Routers --> Copilot[copilot.py]
+    Engine --> Registry[model_registry.py]
+    Planner --> Engine
+    Registry --> Model["model.pkl: GradientBoostingRegressor"]
+    Engine --> Network["network.py: ports, stowage, rail"]
+    Routers --> DB[("SQLite via SQLAlchemy")]
+    Routers --> SOS["sos.py: DB or Upstash Redis"]
 ```
 
-## Features at a glance
+### Decision engine
 
-| Area | Where | API |
-|---|---|---|
-| Vessel x berth recommendation, cost stack, risk index | Command Centre | `POST /api/decision/optimize` |
-| Freight forecast with P10-P90 bands, market timing | Freight Intelligence | `POST /api/ml/rate-horizon` |
-| **Charter Planner**: multi-voyage schedule, spot vs 3/6-month contract, 3-month cost, final recommendation | Charter Planner | `POST /api/planning/charter-plan` |
-| Draft / LOA / beam / handling checks at load port and every berth | Charter Planner | `POST /api/planning/constraints` |
-| Disruption scenarios; idle-vessel wait or reposition | What-If Simulator | `POST /api/decision/simulate`, `/idle-reposition` |
-| Congestion forecast, demand/supply, seasonal calendar | Market & Congestion | `GET /api/market/*` |
-| Explainable AI (Shapley + permutation importance) | ML Model & Training | `POST /api/ml/explain`, `GET /api/ml/importance` |
-| Alert centre with opt-in desktop notifications | Header "Alerts" | `GET /api/ops/alerts` |
-| Emergency contacts (Admin-editable) | Header "Emergency" | `/api/ops/emergency` |
-| Offline mode (service worker, cached reference data, last plan) | Everywhere | `/sw.js` |
-| Live requirement-by-requirement alignment check | PS Alignment Check | `GET /api/system/alignment` |
+`services/decision_engine.py` scores every feasible (vessel class x discharge port) pairing and ranks them on **risk-adjusted landed cost**: `cost_per_tonne x (1 + 0.35 x risk/100)`.
 
-The dashboard is a view over the API. Port and vessel figures are pulled from
-`/api/ports` and `/api/vessels` at page load, and every recommendation comes
-from `/api/decision/optimize`. A badge in the header reads **LIVE MODEL** when
-the numbers came from the service and **OFFLINE ESTIMATE** when the API was
-unreachable and the page fell back to its local approximation — an estimate is
-never presented as a model output.
+Cost stack per candidate (USD):
 
----
-
-## The decision engine
-
-`services/decision_engine.py` scores every feasible (vessel class × discharge
-port) pairing and ranks them on **risk-adjusted landed cost**.
-
-Cost stack, per candidate, in USD:
-
-| Component | Source |
+| Component | How it is computed |
 |---|---|
-| Ocean freight | predicted USD/MT × parcel tonnage |
+| Ocean freight | predicted USD/MT x parcel tonnage |
 | Deadfreight | booked-but-unfilled space beyond a 10% tolerance |
-| Vessel hire | (sea days + port days) × daily hire |
+| Vessel hire | (sea days + port days) x daily hire |
 | Port dues | flat rate per tonne discharged |
-| Demurrage | waiting beyond free laytime, at the berth's own rate |
+| Demurrage | waiting beyond free laytime, at the berth's rate |
 | Lightering | only where the berth cannot take the laden draft |
-| Inland evacuation | rail km to plant × tariff × tonnage |
+| Inland evacuation | rail km to plant x tariff x tonnage |
 
-Feasibility is a real filter, checked against each vessel's own dimensions:
+Feasibility is a real filter:
 
-- **Load port.** Every origin loads at a named terminal (Hay Point, Newcastle,
-  Port Hedland, Taboneo, Richards Bay, Saldanha, Hampton Roads, Baltimore) with
-  its own draft, LOA, beam, loading rate and queue. A shallow terminal
-  part-loads a deep ship, which means more shipments. A terminal that cannot
-  berth the class rules it out. Loading time is part of the cycle and the hire bill.
-- **Discharge berth.** A candidate is dropped when the laden draft exceeds the
-  berth's usable draft by more than 4 m (up to that, it is lightered), or when
-  the vessel's LOA or beam exceeds the berth's limit.
-- **Congestion by month.** Berth queues use a monthly forecast (monsoon
-  downtime x1.35, post-monsoon backlog x1.15, Jan-Mar import rush x1.10), not a
-  year-round average.
+- **Load port.** Each origin loads at a named terminal (Hay Point, Newcastle, Port Hedland, Taboneo, Richards Bay, Saldanha, Hampton Roads, Baltimore) with its own draft, LOA, beam, loading rate and queue. A shallow terminal part-loads a deep ship; one that cannot berth the class rules it out.
+- **Discharge berth.** A candidate is dropped when laden draft exceeds the berth's usable draft by more than 4 m (below that it is lightered), or when LOA or beam exceed the berth limit. Part-loaded ships float higher, so laden draft scales with utilisation.
+- **Congestion by month.** Berth queues use a monthly factor (monsoon x1.35, post-monsoon backlog x1.15, Jan-Mar import rush x1.10).
 
-Every excluded pairing is returned in `context.excluded` with its reason, and
-every candidate carries its `constraint_checks`. Part-loaded ships float
-higher, so laden draft is scaled by utilisation.
+Excluded pairings come back in `context.excluded` with a reason; every candidate carries its `constraint_checks`.
 
-### Charter planning
+The risk index (0-100) blends berth congestion (30%), seasonal exposure (25%), freight volatility (25%) and under-keel margin (20%).
 
-`services/planning.py` turns one parcel into a programme. Each month of the
-horizon is a full engine run. An exact dynamic programme then schedules the
-voyages: every month's arrivals must cover the plant's consumption to date, and
-cargo held ahead of need costs 1% of FOB a month. Spot, 3-month and 6-month
-structures are compared on expected cost plus half their cost-at-risk (P90
-minus expected). Contract rates are the mean forward rate plus a term premium
-(2.5% / 4%). Every assumption is returned in the response.
-
-The risk index (0–100) is a weighted blend of berth congestion (30%), seasonal
-exposure (25%), freight volatility (25%) and under-keel margin (20%). Ranking
-minimises `cost_per_tonne × (1 + 0.35 × risk/100)`.
-
-### Cargo and plant are inputs, not labels
-
-A bulk carrier's holds are sized by volume, while its deadweight is a weight
-limit. Which one binds depends on the cargo's stowage factor, so
-`services/network.py` works out how many tonnes each class can actually lift:
+**Cargo affects capacity.** `services/network.py` computes what each class can actually lift from the cargo's stowage factor, so an 80,000 MT coal parcel needs two Supramaxes where the same tonnage of ore fits one Panamax:
 
 | Cargo | Stowage (m³/t) | Binds on | Panamax lift |
 |---|---|---|---|
@@ -156,157 +95,201 @@ limit. Which one binds depends on the cargo's stowage factor, so
 | Iron ore fines | 0.45 | weight | 80,000 MT |
 | Iron ore lumps | 0.50 | weight | 80,000 MT |
 
-That feeds shipments, deadfreight, laden draft (and so berth access) and
-discharge rate, so an 80,000 MT coal parcel needs two Supramaxes where the same
-tonnage of ore fits one Panamax. Rail distance is looked up per berth-and-plant
-pair rather than per berth, so the choice of plant can move the recommended
-port. Both tables are representative planning values, labelled synthetic like
-the rest of the dataset.
+Rail distance is looked up per berth-and-plant pair, so the destination plant can change the recommended port.
+
+### Charter planning
+
+`services/planning.py` turns one parcel into a programme. Each month of the horizon is a full engine run, then a dynamic programme schedules voyages so arrivals always cover plant consumption to date, with cargo held ahead of need costing 1% of FOB per month. Spot, 3-month and 6-month structures are compared on expected cost plus half their cost-at-risk (P90 minus expected); contract rates are the mean forward rate plus a 2.5% / 4% term premium. Every assumption is returned in the response.
 
 ### Disruption scenarios
 
-`POST /api/decision/simulate` scores the cargo on baseline conditions and under
-a disruption in one call, across every lane the dashboard is comparing (each
-sent with the pressure index the Command Centre used, so both screens are
-scored on identical inputs). The Scenarios panel reads the intake form at the
-moment a disruption is clicked, and draws its figures, recommendation and map
-from that single response.
+`POST /api/decision/simulate` scores the cargo under baseline and disrupted conditions in one call and reports both the raw and risk-adjusted cost deltas.
 
 | Scenario | Definition |
 |---|---|
 | Cyclone | cyclone-season month, +4 days berth wait, market pressure +35% |
 | Monsoon | south-west monsoon month, +1.8 days berth wait |
-| Port blocked | the berth the current cargo was going to use is removed |
+| Port blocked | the berth the cargo was going to use is removed |
 | Freight spike | market pressure +50% |
 | Bunker spike | bunker price +40%, fed through the freight model |
-| Vessel unavailable | the class the current cargo was going to use is withdrawn |
+| Vessel unavailable | the class the cargo was going to use is withdrawn |
 
-The response reports both the raw cost delta and the risk-adjusted delta. A
-blocked berth can hand back a fallback that is cheaper per tonne but riskier;
-the risk-adjusted figure is the one the ranking actually moved on.
+### Freight model
 
-## The model
-
-Gradient-boosted regressor over 1,500 calibrated records, predicting
-`freight_rate_usd` from distance, month, bunker price, market pressure index and
-a one-hot origin.
+A `GradientBoostingRegressor` predicts `freight_rate_usd` from distance, month, bunker price, a market pressure index and one-hot origin (Australia, Indonesia, South Africa, USA). It was chosen over Random Forest, Extra Trees and Ridge by 5-fold cross-validation on 1,200 training rows of a 1,500-row synthetic dataset (`backend/ml/freight_data.csv`). Held-out results on the remaining 300 rows, from `backend/ml/model_metadata.json`:
 
 ```
 R² 0.9906   MAE $0.65/MT   RMSE $0.84/MT   MAPE 2.90%
 ```
 
-The dataset is **synthetic, calibrated against dry-bulk benchmarks** — every
-response that carries a prediction says so in a `data_source` field. Origins are
-Australia, Indonesia, South Africa and USA; adding one to the UI without
-retraining would fall back to a default lane distance.
+These numbers describe fit to synthetic data, not accuracy against real market rates.
 
-### Rolling forecast window
+`POST /api/ml/rate-horizon` returns a daily series around today, recomputed from the server clock on each call. Because the model's only time feature is `month`, `services/rate_horizon.py` blends predictions from the two bracketing months to get a smooth daily curve, and anchors day 1 of the forecast to the last historical point. The historical leg is the model's own back-cast, not observed market data (`FreightHistory` is not populated yet).
 
-`POST /api/ml/rate-horizon` drives the Dry-Bulk Freight Rate Horizon chart. It
-returns a daily series spanning `[today - history_days + 1 ... today + horizon_days]`,
-derived from the server clock **on every call** — the request carries no month,
-start date or anchor field, so the window cannot be pinned and rolls forward on
-its own as the calendar advances. Day 1 of the forecast always means tomorrow.
+`services/model_registry.py` loads `model.pkl` once per process, reloads it if the file changes, and retrains in memory if the artifact is missing or incompatible with the installed scikit-learn.
 
-The first forecast point is anchored to the last historical value so the two
-legs meet exactly at the TODAY divider. The offset between the model's raw
-first prediction and that last value is applied in full on day 1 and decays
-linearly to zero across the horizon, so the join is seamless while the far end
-keeps the model's own level. `anchor` in the response reports the raw
-prediction, the offset applied and the method.
+## Tech stack
 
-Because the model's only time feature is `month`, a naive daily series would be
-flat within a month and step at the boundary. `services/rate_horizon.py`
-evaluates the model at the two months bracketing each date and blends them,
-which yields a smooth daily curve without touching the model or its features.
+| Layer | Tools |
+|---|---|
+| API | FastAPI, Uvicorn, Pydantic v2 |
+| Data | SQLAlchemy 2 on SQLite (15 tables) |
+| Auth | bcrypt, python-jose (JWT in an httpOnly cookie), role-based access |
+| ML | scikit-learn, pandas, NumPy, joblib |
+| Front end | Server-served HTML, vanilla JavaScript, Leaflet + markercluster, service worker |
+| Tests | pytest, httpx (FastAPI TestClient) |
+| Deploy | Vercel Python runtime (`vercel.json` -> `api/index.py`) |
 
-The historical leg is the model's response for past dates, not observed market
-data — `FreightHistory` is not yet populated — and the response says so in
-`data_source`.
+## Getting started
 
-`services/model_registry.py` owns the model. It is unpickled once per process
-and reloaded only when `model.pkl` changes on disk, and predictions are scored
-as a single batch. If the artifact is missing or was written by an incompatible
-scikit-learn build, the registry trains a fresh model in memory rather than
-failing the request.
+**Prerequisites:** Python 3.11+ (tested with 3.13).
 
----
+```bash
+git clone https://github.com/shreeyasriram10/SIH-INTERNAL-HACKATHON.git
+cd SIH-INTERNAL-HACKATHON
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
 
-## Configuration
+A trained `backend/ml/model.pkl` is committed. To rebuild it (optional):
+
+```bash
+python backend/ml/train.py
+```
+
+Run the server from the repo root:
+
+```bash
+python -m uvicorn main:app --reload --app-dir backend --port 8000
+```
+
+On Windows, `run.bat` activates a venv if present, installs dependencies if missing, trains the model if absent, and starts the server.
+
+| Page | URL |
+|---|---|
+| Sign-in | http://localhost:8000/ |
+| Executive dashboard | http://localhost:8000/app |
+| ML model & training | http://localhost:8000/ml-training |
+| System verification | http://localhost:8000/verification |
+| Swagger / OpenAPI | http://localhost:8000/docs |
+
+**Demo accounts** (seeded on first boot with bcrypt hashes; password set by `LOHA_DEMO_PASSWORD`, default `12345`):
+
+| Email | Role |
+|---|---|
+| admin@sail.gov.in | Admin |
+| analyst@sail.gov.in | Analyst |
+| officer@sail.gov.in | Procurement Officer |
+
+### Configuration
+
+All settings are read from environment variables; see [`.env.example`](.env.example). The app does not load `.env` on its own, so export the variables or pass the file to Uvicorn:
+
+```bash
+python -m uvicorn main:app --app-dir backend --port 8000 --env-file .env
+```
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `LOHA_SECRET_KEY` | *(random per process)* | JWT signing key. **Set this in any deployment** — without it, sessions do not survive a restart. |
-| `LOHA_TOKEN_TTL_MIN` | `720` | Access-token lifetime in minutes. |
-| `LOHA_CORS_ORIGINS` | localhost dev origins | Comma-separated allow-list. |
-| `LOHA_DEMO_PASSWORD` | `12345` | Password given to the seeded demo accounts. |
-| `LOHA_LOG_LEVEL` | `INFO` | Root log level. |
-| `LOHA_SIGNUP_DOMAINS` | *(empty - closed)* | Domains permitted to self-register. Empty means administrators create all accounts. |
-| `LOHA_SEED_DEMO_ACCOUNTS` | `1` | Seeds three documented logins sharing a weak password. **Set `0` before real data.** |
-| `LOHA_REPAIR_DEMO_ACCOUNTS` | `0` | Rewrites those passwords every boot. Leave off. |
-| `LOHA_COOKIE_SECURE` | *(from request scheme)* | Force the session cookie's Secure flag. |
-| `LOHA_LOGIN_MAX_ATTEMPTS` / `LOHA_LOGIN_WINDOW_SEC` | `8` / `300` | Login throttle, per container. |
+| `LOHA_SECRET_KEY` | random per process | JWT signing key. Set it in any deployment, or sessions die on restart. |
+| `LOHA_TOKEN_TTL_MIN` | `720` | Access-token lifetime (minutes) |
+| `LOHA_CORS_ORIGINS` | localhost dev origins | Comma-separated allow-list |
+| `LOHA_DEMO_PASSWORD` | `12345` | Password for the seeded demo accounts |
+| `LOHA_SEED_DEMO_ACCOUNTS` | `1` | Seed the demo accounts. Set `0` before real data. |
+| `LOHA_REPAIR_DEMO_ACCOUNTS` | `0` | Rewrite demo passwords on every boot |
+| `LOHA_SIGNUP_DOMAINS` | empty (closed) | Email domains allowed to self-register |
+| `LOHA_COOKIE_SECURE` | from request scheme | Force the cookie's Secure flag |
+| `LOHA_LOGIN_MAX_ATTEMPTS` / `LOHA_LOGIN_WINDOW_SEC` | `8` / `300` | Login throttle (per container) |
+| `LOHA_LOG_LEVEL` | `INFO` | Log level |
+| `LOHA_ESRI_KEY` | empty | Optional Esri basemap key injected into pages |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | unset | Optional shared SOS store across serverless containers (Vercel `KV_REST_API_*` also accepted) |
 
-Copy `.env.example` and adjust.
+## API reference
 
----
+All `/api` routes except `/api/auth/register`, `/api/auth/login` and `/api/waterways/*` require a session. Full schemas are at `/docs`.
 
-## Security posture
+| Method | Path | Access |
+|---|---|---|
+| POST | `/api/auth/register`, `/api/auth/login`, `/api/auth/logout` | public |
+| GET | `/api/auth/me`, `/api/auth/access` | session |
+| GET | `/api/ports/`, `/api/vessels/` | session |
+| POST | `/api/cargo/` | Admin, Analyst |
+| GET | `/api/cargo/` | session (own cargo; Admin sees all) |
+| POST | `/api/decision/optimize`, `/simulate`, `/idle-reposition` | session |
+| GET | `/api/decision/history` | session |
+| POST | `/api/planning/charter-plan`, `/api/planning/constraints` | session |
+| GET | `/api/market/congestion`, `/demand-supply`, `/seasonal` | session |
+| GET | `/api/ml/info`, `/api/ml/importance` | Admin, Analyst |
+| POST | `/api/ml/predict`, `/forecast-curve`, `/explain`, `/rate-horizon` | Admin, Analyst |
+| POST | `/api/ml/train` | Admin, Analyst |
+| POST | `/api/copilot/ask`; GET `/api/copilot/suggestions` | session |
+| GET | `/api/ops/alerts`; GET/POST/PUT/DELETE `/api/ops/emergency` | session (writes Admin) |
+| GET/POST | `/api/ops/sos`, `/sos/{id}/ack`, `/sos/{id}/resolve` | session |
+| GET | `/api/system/status`, `/api/system/run-tests` | Admin |
+| GET | `/api/system/alignment`, `/api/system/reports`; POST `/api/system/reports/save` | session |
+| GET | `/api/waterways`, `/{id}`, `/{id}/vessels`, `/vessels/all` | public (static synthetic data) |
+| GET | `/healthz` | public |
 
-The session is an **httpOnly, SameSite=strict cookie**; the browser never
-handles the token, so injected script cannot lift it. Bearer tokens still work
-for Swagger and other programmatic clients.
+## Project structure
 
-Everything that discloses commercial figures - landed cost, lane economics,
-port tariffs, charter hire, freight predictions, procurement history - requires
-a session. Port and vessel reference data are not public: draft, handling
-rates, waiting times and demurrage are negotiated terms. `/api/system/status`
-is Admin-only; retraining and the test battery are Admin or Analyst.
+```
+api/index.py              Vercel entrypoint (imports backend/main.py)
+backend/
+  main.py                 FastAPI app, routers, page serving, startup seeding
+  auth.py                 bcrypt, JWT cookie sessions, role checks, login throttle
+  database.py             SQLAlchemy engine/session, additive column migration
+  models.py               ORM tables
+  schemas.py              Pydantic request/response models
+  seed_data.py            Reference data and demo accounts
+  routers/                auth, cargo, copilot, decision, market, ml, ops,
+                          planning, ports, system, vessels, waterways
+  services/               decision_engine, planning, network, market, explain,
+                          model_registry, rate_horizon, idle, alerts, alignment,
+                          copilot, sos
+  ml/                     train.py, freight_data.csv, model.pkl, model_metadata.json
+  static/                 login, app, ml_training, verification pages; ld-*.js/css; sw.js
+  tests/test_api.py       pytest suite
+requirements.txt
+run.bat                   Windows launcher
+vercel.json
+```
 
-Self-registration is closed unless `LOHA_SIGNUP_DOMAINS` is set. Cargo listings
-are scoped to the caller, and reading across users is an Admin privilege.
-Failed sign-ins are throttled per address and IP, and both failures and reads
-of priced recommendations are written to the audit log.
-
-**Not yet done, and required before real data.** Tokens cannot be revoked
-before they expire; there is no MFA; the database is unencrypted at rest and on
-serverless it is an ephemeral SQLite file in `/tmp`; the throttle is
-per-container rather than shared. Public-cloud hosting is also unlikely to be
-acceptable for genuine SAIL procurement data - that belongs on government
-infrastructure behind a VPN, with SSO, encrypted storage and full read
-auditing.
-
----
-
-## Tests
+## Testing
 
 ```bash
+pip install -r requirements.txt   # includes pytest and httpx
 python -m pytest backend/tests -q
 ```
 
-276 tests covering:
+284 tests, covering page routing, authentication and role policy (including that the demo password is not a bypass), reference data, the ML pipeline and caching, the decision engine's ranking, cost identity and feasibility rules, disruption scenarios, the rolling forecast, the charter planner, market views, Shapley additivity, alerts, emergency contacts, SOS, the copilot and the alignment check. `/api/system/run-tests` runs a subset in-process for the verification page.
 
-- page routing, authentication and the role policy (including that the demo
-  password is *not* a bypass)
-- reference data, the ML pipeline and caching
-- the decision engine's ranking, cost identity, vessel selection and
-  LOA/beam/load-port feasibility
-- disruption scenarios and the rolling forecast window
-- the charter planner: no stock-out, contracts reduce risk, the timing rule
-- market views, Shapley additivity, alerts and emergency contacts
-- the alignment check and the live system battery
+## Security notes
 
-`/api/system/run-tests` runs a subset in-process and is what the verification
-page displays.
+- Sessions use an httpOnly, `SameSite=strict` cookie; bearer tokens also work for Swagger.
+- Commercial figures (landed cost, tariffs, hire, predictions, history) require a session; system status and the in-app test battery are Admin-only.
+- Self-registration is closed unless `LOHA_SIGNUP_DOMAINS` is set. Failed sign-ins are throttled and audit-logged.
 
----
+**Not done yet, and needed before real data:** token revocation, MFA, encryption at rest, a shared (not per-container) login throttle, and hosting on government infrastructure with SSO rather than public cloud.
 
 ## Deployment notes
 
-`vercel.json` routes everything to `api/index.py`. Two caveats:
+`vercel.json` routes every request to `api/index.py`.
 
-- **SQLite does not persist on serverless.** `database.py` copies the file to
-  `/tmp` on Vercel/Lambda; every cold start resets writes. Point
-  `SQLALCHEMY_DATABASE_URL` at a managed Postgres for anything real.
-- The model artifact may be absent in a fresh container; the registry trains in
-  memory on first use, which costs about 0.2 s once.
+- **SQLite does not persist on serverless.** On Vercel/Lambda `database.py` copies the database to `/tmp`, so each cold start resets writes. The database URL is currently hard-coded to SQLite in `database.py`; moving to managed Postgres needs a small code change.
+- If the model artifact is missing in a fresh container, the registry trains in memory on first use.
+
+## Roadmap
+
+- Make the database URL configurable and move to Postgres
+- Populate `FreightHistory` with observed market data and backtest the model against it
+- Token revocation, MFA and a shared rate limiter
+- Pin dependency versions (the committed model was trained with scikit-learn 1.9.0)
+
+## Author
+
+Built by [Shreeya S](https://github.com/shreeyasriram10) and team as a Smart India Hackathon project; see the commit history for contributors. An earlier single-file UI prototype and the original design blueprint live in [LOHA-DRISHTI](https://github.com/shreeyasriram10/LOHA-DRISHTI).
+
+## License
+
+License: not yet specified.
